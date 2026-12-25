@@ -61,6 +61,7 @@ This repository contains code for our paper [RULER: What’s the Real Context Si
     - EXAONE 4.0 results are reported by authors from this [paper](https://arxiv.org/pdf/2507.11407).
 
 ## ✅ Updates
+- RULERv1 `qa_1` and `qa_2` now shuffle documents per question. For comparisons, regenerate both runs in fresh data directories. To reproduce the earlier fixed shuffle, use [db43f92](https://github.com/NVIDIA/RULER/tree/db43f92ff634bbce1c33d1fb15858aec4bba509a) with the original settings.
 - Please follow [rulerv1-ns](https://github.com/NVIDIA/RULER/tree/rulerv1-ns) branch to use our latest pipeline for RULERv1 evaluation.
 - Please follow [rulerv2-ns](https://github.com/NVIDIA/RULER/tree/rulerv2-ns) branch to use our latest pipeline for RULERv2 evaluation.
 
