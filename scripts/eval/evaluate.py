@@ -26,6 +26,7 @@ python evaluate.py \
 import re
 import os
 import argparse
+import tempfile
 import nltk
 try:
     nltk.data.find('tokenizers/punkt')
@@ -159,11 +160,16 @@ def aggregate_chunk(folder):
 
     for task, files in chunk_files_dict.items():
         lines = []
-        for file in sorted(files):
-            file = os.path.join(folder, file)
-            lines += read_manifest(file)
-            os.remove(file) # Remove chunk files
-        write_manifest(os.path.join(folder, f'{task}.jsonl'), lines)
+        for file in sorted(files, key=lambda name: int(Path(name).stem.rsplit('-', 1)[1])):
+            lines += read_manifest(os.path.join(folder, file))
+
+        # Keep the inputs and any previous result until the full write succeeds.
+        with tempfile.TemporaryDirectory(dir=folder) as staging:
+            merged = os.path.join(staging, f'{task}.jsonl')
+            write_manifest(merged, lines)
+            os.replace(merged, os.path.join(folder, f'{task}.jsonl'))
+        for file in files:
+            os.remove(os.path.join(folder, file))
 
 
 def main():
