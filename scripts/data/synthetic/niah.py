@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 
 from constants import TASKS
+from needle_words import NeedleWords
 
 parser = argparse.ArgumentParser()
 # Basic Configurations
@@ -96,9 +97,7 @@ else:
 # Words
 nouns = wonderwords.random_word._get_words_from_text_file("nounlist.txt")
 adjs = wonderwords.random_word._get_words_from_text_file("adjectivelist.txt")
-# verbs = wonderwords.random_word._get_words_from_text_file("verblist.txt")
-words = [f"{adj}-{noun}" for adj in adjs for noun in nouns]
-words = sorted(list(set(words)))
+words = NeedleWords(adjs, nouns)
 
 
 # Positions
