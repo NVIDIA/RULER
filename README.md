@@ -134,6 +134,27 @@ case $MODEL_NAME in
 bash run.sh YOUR_MODEL_NAME synthetic
 ```
 
+#### Compare saved RULER v1 scores across context lengths
+
+If you already have `summary.csv` files from this branch's `evaluate.py`, run
+the following command from the repository root to reproduce the three average
+columns in the table above.
+
+```bash
+python scripts/eval/summarize_lengths.py scripts/benchmark_root/YOUR_MODEL_NAME/synthetic
+```
+
+The command reads `<length>/pred/summary.csv` for 4096 through 131072 tokens
+in powers of two. Each context score is the mean of the tasks in
+`scripts/synthetic.yaml`. The command checks for missing, extra and duplicate
+tasks so each length uses the same task set.
+
+The JSON report includes the per-length scores and three averages. `avg`
+weights the six lengths equally. In ascending length order, `wavg_inc` uses
+weights 1 through 6 and `wavg_dec` uses 6 through 1. Each weighted sum is
+divided by 21. See the [discussion of length weights](https://github.com/NVIDIA/RULER/issues/82).
+Round only the final values for display.
+
 ## 🧠 (Optional) Customize task complexity 
 The tasks to be evaluated on are stored in `scripts/config_tasks.sh`. Configuration of each task is defined in `scripts/synthetic.yaml`. The complexity of each task can be configured by changing the arguments which we describe in detail below.
 
