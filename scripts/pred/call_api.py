@@ -35,13 +35,12 @@ import json
 import yaml
 import os
 import sys
-import threading
+from concurrent.futures import ThreadPoolExecutor
 import importlib
 import math
 import time
 from tqdm import tqdm
 from pathlib import Path
-import traceback
 from nemo.collections.asr.parts.utils.manifest_utils import read_manifest
 
 SERVER_TYPES = (
@@ -199,6 +198,40 @@ def get_llm(tokens_to_generate):
     return llm
 
 
+def predict_batch(llm, batch):
+    """Validate one complete batch before making any of its rows resumable."""
+    prompts = [row['input'] + row.get('answer_prefix', '') for row in batch]
+    process_batch = getattr(llm, 'process_batch', None)
+    if process_batch is None:
+        # OpenAI and Gemini expose a single-prompt interface.
+        predictions = [llm(prompt) for prompt in prompts]
+    else:
+        predictions = process_batch(prompts=prompts)
+    if len(predictions) != len(batch):
+        raise ValueError(
+            f"Expected {len(batch)} predictions, received {len(predictions)} "
+            f"for the batch starting at index {batch[0]['index']}"
+        )
+
+    rows = []
+    for sample, prompt, prediction in zip(batch, prompts, predictions):
+        text = prediction['text']
+        if isinstance(text, list):
+            text = text[0] if text else ''
+        if not isinstance(text, str):
+            raise ValueError(f"Invalid prediction text for index {sample['index']}")
+        rows.append({
+            'index': sample['index'],
+            'pred': text,
+            'input': prompt,
+            'outputs': sample['outputs'],
+            'others': sample.get('others', {}),
+            'truncation': sample.get('truncation', -1),
+            'length': sample.get('length', -1),
+        })
+    return rows
+
+
 def main():
     start_time = time.time()
     
@@ -230,101 +263,32 @@ def main():
     print(f'Predict {args.task} \nfrom {task_file}\nto {pred_file}')
     pred_file.parent.mkdir(parents=True, exist_ok=True)
 
-    # Load data
-    if os.path.exists(pred_file):
-        pred_index = [sample['index'] for sample in read_manifest(pred_file)]
-        data = [sample for sample in read_manifest(task_file) if sample['index'] not in pred_index]
-    else:
-        data = read_manifest(task_file)
+    if args.threads < 1 or args.batch_size < 1:
+        raise ValueError("threads and batch_size must be positive")
 
-    # Load api
+    completed = {s['index'] for s in read_manifest(pred_file)} if pred_file.exists() else set()
+    data = [s for s in read_manifest(task_file) if s['index'] not in completed]
+    if not data:
+        pred_file.touch(exist_ok=True)
+        return
+
     llm = get_llm(config['tokens_to_generate'])
-
-    def get_output(idx_list, index_list, input_list, outputs_list, others_list, truncation_list, length_list):
-        nonlocal llm
-
-        while True:
-            try:
-                pred_list = llm.process_batch(prompts=input_list)
-                break
-            except Exception as e:
-                traceback.print_exc()
-
-        zipped_iter = zip(pred_list, idx_list, index_list, input_list,
-                          outputs_list, others_list, truncation_list, length_list)
-
-        for pred, idx, index, input, outputs, others, truncation, length in zipped_iter:
-            if isinstance(pred['text'], str):
-                pred_text = pred['text']
-            elif len(pred['text']) > 0:
-                pred_text = pred['text'][0]
-            else:
-                pred_text = ''
-
-            outputs_parallel[idx] = {
-                'index': index,
-                'pred': pred_text,
-                'input': input,
-                'outputs': outputs,
-                'others': others,
-                'truncation': truncation,
-                'length': length,
-            }
-
-    threads = []
-    outputs_parallel = [{} for _ in range(len(data))]
-
-    batched_data = []
-    batch = []
-    for idx, data_point in enumerate(data):
-        data_point['idx'] = idx
-
-        if len(batch) >= args.batch_size:
-            batched_data.append(batch)
-            batch = []
-
-        batch.append(data_point)
-
-    if len(batch):
-        batched_data.append(batch)
-
-    # setting buffering=1 to force to dump the output after every line, so that we can see intermediate generations
-    with open(pred_file, 'at', encoding="utf-8", buffering=1) as fout:
-        # the data is processed sequentially, so we can store the start and end of current processing window
-        start_idx = 0  # window: [start_idx, end_idx]
-
-        for batch_idx, batch in tqdm(enumerate(batched_data), total=len(batched_data)):
-            idx_list = [data_point['idx'] for data_point in batch]
-            end_idx = idx_list[-1]  # the data in a batch is ordered
-
-            thread = threading.Thread(
-                target=get_output,
-                kwargs=dict(
-                    idx_list=idx_list,
-                    index_list=[data_point['index'] for data_point in batch],
-                    input_list=[data_point['input'] + data_point.get('answer_prefix', '') for data_point in batch],
-                    outputs_list=[data_point['outputs'] for data_point in batch],
-                    others_list=[data_point.get('others', {}) for data_point in batch],
-                    truncation_list=[data_point.get('truncation', -1) for data_point in batch],
-                    length_list=[data_point.get('length', -1) for data_point in batch],
-                ),
-            )
-            thread.start()
-            threads.append(thread)
-
-            is_last_batch = (batch_idx == len(batched_data) - 1)
-
-            if (len(threads) == args.threads) or is_last_batch:
-                for thread in threads:
-                    thread.join()
-                threads = []
-
-                # dump the results in current processing window on disk
-                for idx in range(start_idx, end_idx + 1):
-                    if len(outputs_parallel[idx]) > 0:
-                        fout.write(json.dumps(outputs_parallel[idx]) + '\n')
-
-                start_idx = end_idx + 1
+    window = args.threads * args.batch_size
+    total = math.ceil(len(data) / args.batch_size)
+    with ThreadPoolExecutor(max_workers=args.threads) as pool, tqdm(total=total) as progress:
+        with pred_file.open('a', encoding='utf-8', buffering=1) as fout:
+            for start in range(0, len(data), window):
+                stop = min(start + window, len(data))
+                futures = [
+                    pool.submit(predict_batch, llm, data[i:i + args.batch_size])
+                    for i in range(start, stop, args.batch_size)
+                ]
+                # Consume in input order. Provider clients handle retries.
+                # A failed future stops the run at the last complete batch.
+                for future in futures:
+                    for row in future.result():
+                        fout.write(json.dumps(row) + '\n')
+                    progress.update()
 
     print(f"Used time: {round((time.time() - start_time) / 60, 1)} minutes")
 

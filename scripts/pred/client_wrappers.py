@@ -60,7 +60,7 @@ class Client(abc.ABC):
         prompt: str,
         **kwargs
     ):
-        request = self.generation_kwargs
+        request = self.generation_kwargs.copy()
         # prompts are added later
         request['prompts'] = [f'{prompt}']
         if 'others' in kwargs:
@@ -275,9 +275,10 @@ class OpenAIClient:
             )
         except Exception as e:
             print(f"Error occurred while calling OpenAI: {e}")
-            if self.azure_api_id and self.azure_api_secret and e.status_code == 401:
+            if self.azure_api_id and self.azure_api_secret and getattr(e, "status_code", None) == 401:
                 # token expired
                 self._create_client()
+            raise
             
         return response
         
@@ -290,7 +291,7 @@ class OpenAIClient:
         user_assistant_msgs = [{"role": "user", "content": prompt}]
         msgs = system_msg + user_assistant_msgs
         openai_length = self._count_tokens(msgs)
-        request = self.generation_kwargs
+        request = self.generation_kwargs.copy()
         
         tokens_to_generate_new = self.max_length - openai_length
         if tokens_to_generate_new < request['tokens_to_generate']:
@@ -377,15 +378,12 @@ class GeminiClient:
 
     @retry(wait=wait_random_exponential(min=60, max=60), stop=stop_after_attempt(3))
     def _send_request(self, request):
-        try:
-            response = self.model.generate_content(request['prompt'], 
-                                                   generation_config=request['config'],
-                                                   safety_settings=self.safety_settings)
-        except Exception as e:
-            traceback.print_exc()
-            return None
-        return response
-        
+        return self.model.generate_content(
+            request['prompt'],
+            generation_config=request['config'],
+            safety_settings=self.safety_settings,
+        )
+
     def __call__(
         self,
         prompt: str,
